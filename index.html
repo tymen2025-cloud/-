@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>A Dusty Trip: Camera Zoom</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; touch-action: none; font-family: 'Segoe UI', Tahoma, sans-serif; }
+        #ui { position: absolute; inset: 0; pointer-events: none; z-index: 100; display: none; }
+        
+        #stats-panel {
+            position: absolute; top: 15px; left: 15px; background: rgba(15, 15, 20, 0.9);
+            color: #fff; padding: 12px 15px; border-radius: 12px; border: 2px solid #555;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.5); font-weight: bold;
+        }
+        .bar-label { font-size: 11px; text-transform: uppercase; color: #bbb; margin-bottom: 2px; }
+        .bar-outer { width: 140px; height: 14px; background: #111; border-radius: 7px; margin-bottom: 12px; border: 1px solid #333; overflow: hidden; }
+        #hp-fill { width: 100%; height: 100%; background: linear-gradient(90deg, #ff0000, #ff5555); transition: width 0.2s; }
+        #en-fill { width: 100%; height: 100%; background: linear-gradient(90deg, #00aa00, #55ff55); transition: width 0.2s; }
+
+        #joy-base { position: absolute; width: 120px; height: 120px; background: rgba(255,255,255,0.08); border: 2px solid rgba(255,255,255,0.15); border-radius: 50%; display: none; }
+        #joy-stick { position: absolute; top: 35px; left: 35px; width: 50px; height: 50px; background: rgba(255,255,255,0.6); border-radius: 50%; box-shadow: 0 0 10px rgba(0,0,0,0.3); }
+
+        .heli-btns { position: absolute; bottom: 30px; right: 140px; display: none; flex-direction: column; gap: 15px; pointer-events: auto; }
+        .h-btn { width: 65px; height: 65px; background: rgba(0,0,0,0.7); color: white; border: 2px solid #fff; border-radius: 12px; font-weight: bold; font-size: 14px; }
+
+        #action-btn {
+            position: absolute; bottom: 30px; right: 30px; width: 85px; height: 85px;
+            background: linear-gradient(135deg, #1e3c72, #2a52be); color: white; border-radius: 50%;
+            border: 4px solid #fff; display: flex; align-items: center; justify-content: center;
+            pointer-events: auto; font-weight: bold; font-size: 14px; box-shadow: 0 8px 20px rgba(0,0,0,0.7);
+            visibility: hidden; text-shadow: 1px 1px 2px #000;
+        }
+
+        #menu {
+            position: fixed; inset: 0; background: linear-gradient(180deg, #87ceeb 0%, #d2b48c 50%, #8b4513 100%);
+            z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+        }
+        #promo-input { padding: 15px; border-radius: 12px; border: 2px solid #5d4037; margin-bottom: 15px; width: 220px; text-align: center; font-size: 18px; font-weight: bold; outline: none; }
+        #start-btn { padding: 20px 70px; font-size: 28px; background: #fff; color: #5d4037; border: none; border-radius: 50px; font-weight: 900; cursor: pointer; box-shadow: 0 8px 0 #3d2b1f; transition: 0.1s; }
+        #start-btn:active { transform: translateY(6px); box-shadow: 0 2px 0 #3d2b1f; }
+        
+        #msg { position: fixed; bottom: 130px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.7); color: white; padding: 10px 20px; border-radius: 20px; display: none; font-size: 14px; z-index: 200; }
+    </style>
+</head>
+<body>
+
+<div id="menu">
+    <h1 style="color:white; text-shadow: 4px 4px 0 #5d4037; font-size: 55px; margin-bottom: 5px;">DUSTY TRIP</h1>
+    <p style="color:#fff; font-size: 16px; margin-bottom: 25px; font-weight: bold;">CAMERA ZOOM ENABLED</p>
+    <input type="text" id="promo-input" placeholder="ПРОМОКОД">
+    <button id="start-btn">ПОЕХАЛИ!</button>
+</div>
+
+<div id="ui">
+    <div id="stats-panel">
+        <div class="bar-label">Здоровье (HP)</div><div class="bar-outer"><div id="hp-fill"></div></div>
+        <div class="bar-label">Энергия</div><div class="bar-outer"><div id="en-fill"></div></div>
+    </div>
+    <div id="joy-base"><div id="joy-stick"></div></div>
+    <div class="heli-btns" id="heli-controls">
+        <button class="h-btn" id="btn-up">ВВЕРХ</button>
+        <button class="h-btn" id="btn-down">ВНИЗ</button>
+    </div>
+    <div id="action-btn">СЕСТЬ</div>
+    <div id="msg"></div>
+</div>
+
+<div id="canvas-container"></div>
+
+<script>
+let scene, camera, renderer, clock, player, car, heli;
+let hp = 100, energy = 100, active = false, vehicle = null;
+let colliders = [], items = [], zombies = [];
+let heliUnlocked = false;
+let inCar = false;
+
+let moveInput = { x: 0, y: 0 }, vSpeed = 0;
+let camRot = { x: 0.5, y: 0 }, camDist = 16;
+let joyId = null, lastX = 0, lastY = 0;
+
+// Переменные для зума пальцами
+let lastPinchDist = null;
+
+function showMsg(text) {
+    const m = document.getElementById('msg');
+    m.innerText = text;
+    m.style.display = 'block';
+    setTimeout(() => { m.style.display = 'none'; }, 2000);
+}
+
+function init() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xd2b48c);
+    scene.fog = new THREE.FogExp2(0xd2b48c, 0.0035);
+
+    camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 4000);
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x8b4513, 0.65);
+    scene.add(hemiLight);
+    const sun = new THREE.DirectionalLight(0xffeedd, 0.8);
+    sun.position.set(150, 250, 100);
+    scene.add(sun);
+
+    createWorld();
+    createPlayer();
+    createCar();
+    if(heliUnlocked) createHeli();
+    setupInput();
+    clock = new THREE.Clock();
+}
+
+function createWorld() {
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(5000, 10000), new THREE.MeshLambertMaterial({color: 0xc4a47c}));
+    ground.rotation.x = -Math.PI/2;
+    scene.add(ground);
+
+    const roadGroup = new THREE.Group();
+    const road = new THREE.Mesh(new THREE.BoxGeometry(14, 0.5, 10000), new THREE.MeshLambertMaterial({color: 0x2a2a2a}));
+    road.position.y = -0.15;
+    const curbMat = new THREE.MeshLambertMaterial({color: 0x555555});
+    const curbL = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.8, 10000), curbMat);
+    curbL.position.set(-7.3, 0, 0);
+    const curbR = curbL.clone(); curbR.position.x = 7.3;
+    roadGroup.add(road, curbL, curbR);
+    scene.add(roadGroup);
+
+    for(let i=0; i<400; i++) {
+        const line = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 5), new THREE.MeshBasicMaterial({color: 0xdddddd}));
+        line.rotation.x = -Math.PI/2; line.position.set(0, 0.11, -i * 25);
+        scene.add(line);
+    }
+
+    for(let i=0; i<80; i++) {
+        spawnPole(11, -i * 60);
+        spawnCanyon(75 + Math.random()*35, -i * 105);
+        spawnCanyon(-75 - Math.random()*35, -i * 105);
+        if(Math.random() > 0.3) spawnCactus(18 + Math.random()*45, -i * 45);
+        if(Math.random() > 0.3) spawnCactus(-18 - Math.random()*45, -i * 45);
+        if(Math.random() > 0.4) spawnRock(25 + Math.random()*50, -i * 35);
+    }
+
+    for(let i=0; i<25; i++) {
+        spawnHouse(Math.random() > 0.5 ? 26 : -26, -i * 300 - 150);
+    }
+}
+
+function spawnCactus(x, z) {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshLambertMaterial({color: 0x2e8b57});
+    const main = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.5, 4, 8), mat);
+    main.position.y = 2;
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 1.5, 8), mat);
+    arm.rotation.z = Math.PI/2; arm.position.set(0.8, 2.2, 0);
+    const armUp = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 1.2, 8), mat);
+    armUp.position.set(1.4, 2.6, 0);
+    g.add(main, arm, armUp);
+    g.position.set(x, 0, z);
+    scene.add(g);
+    colliders.push({x1:x-1, x2:x+1, z1:z-1, z2:z+1});
+}
+
+function spawnRock(x, z) {
+    const s = 1.2 + Math.random()*2;
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), new THREE.MeshLambertMaterial({color: 0x777777}));
+    rock.position.set(x, s/2 - 0.3, z);
+    rock.rotation.set(Math.random(), Math.random(), 0);
+    scene.add(rock);
+}
+
+function spawnPole(x, z) {
+    const p = new THREE.Group();
+    const mat = new THREE.MeshLambertMaterial({color: 0x3d2b1f});
+    const v = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 16), mat);
+    v.position.y = 8;
+    const h = new THREE.Mesh(new THREE.BoxGeometry(4, 0.3, 0.3), mat);
+    h.position.y = 14;
+    p.add(v, h);
+    p.position.set(x, 0, z);
+    scene.add(p);
+}
+
+function spawnCanyon(x, z) {
+    const h = 60 + Math.random()*70;
+    const w = 55 + Math.random()*45;
+    const c = new THREE.Mesh(new THREE.BoxGeometry(w, h, 130), new THREE.MeshLambertMaterial({color: 0x8b5a2b}));
+    c.position.set(x, h/2 - 5, z);
+    scene.add(c);
+}
+
+function spawnHouse(x, z) {
+    const h = new THREE.Group();
+    const wood = new THREE.MeshLambertMaterial({color: 0x6d4c41});
+    
+    const walls = [
+        {w:12, h:8, d:0.6, px:0, pz:6}, {w:0.6, h:8, d:12, px:6, pz:0}, {w:0.6, h:8, d:12, px:-6, pz:0},
+        {w:4.5, h:8, d:0.6, px:3.75, pz:-6}, {w:4.5, h:8, d:0.6, px:-3.75, pz:-6}, {w:3, h:3, d:0.6, px:0, pz:-6, py:6.5}
+    ];
+    walls.forEach(c => {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(c.w, c.h, c.d), wood);
+        m.position.set(c.px, c.py || 4, c.pz);
+        h.add(m);
+        colliders.push({x1: x+c.px-c.w/2, x2: x+c.px+c.w/2, z1: z+c.pz-c.d/2, z2: z+c.pz+c.d/2});
+    });
+
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(9.5, 4, 4), new THREE.MeshLambertMaterial({color: 0x3e2723}));
+    roof.rotation.y = Math.PI / 4;
+    roof.position.y = 10;
+    h.add(roof);
+
+    spawnItem(x+4, z-8, 'food');
+    if(Math.random() < 0.25) spawnItem(x-4, z-8, 'med');
+
+    for(let i=0; i<Math.random()*2+2; i++) spawnZombie(x+(Math.random()-0.5)*25, z+(Math.random()-0.5)*25);
+
+    h.position.set(x, 0, z);
+    scene.add(h);
+}
+
+function spawnItem(x, z, type) {
+    const group = new THREE.Group();
+    if(type === 'food') {
+        const box = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), new THREE.MeshLambertMaterial({color: 0x00ff00}));
+        group.add(box);
+    } else {
+        const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({color: 0xffffff}));
+        const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.2, 1.05), new THREE.MeshBasicMaterial({color: 0xff0000}));
+        const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.7, 1.05), new THREE.MeshBasicMaterial({color: 0xff0000}));
+        group.add(box, crossH, crossV);
+    }
+    group.position.set(x, 0.6, z);
+    scene.add(group);
+    items.push({mesh: group, x: x, z: z, type: type, active: true});
+}
+
+function spawnZombie(x, z) {
+    const g = new THREE.Group();
+    const skin = new THREE.MeshLambertMaterial({color: 0x556b2f});
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.4, 0.45), new THREE.MeshLambertMaterial({color: 0x333}));
+    body.position.y = 0.7;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), skin);
+    head.position.y = 1.65;
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 1.1), skin);
+    arm.position.set(0.4, 1.3, 0.5);
+    const arm2 = arm.clone(); arm2.position.x = -0.4;
+    g.add(body, head, arm, arm2);
+    g.position.set(x, 0, z);
+    scene.add(g);
+    zombies.push({mesh: g});
+}
+
+function createPlayer() {
+    player = new THREE.Group();
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1, 0.4), new THREE.MeshLambertMaterial({color: 0x1e88e5}));
+    torso.position.y = 1.2;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshLambertMaterial({color: 0xffdbac}));
+    head.position.y = 1.9;
+    player.add(torso, head);
+    scene.add(player);
+}
+
+function createCar() {
+    car = new THREE.Group();
+    const paint = new THREE.MeshLambertMaterial({color: 0x1565c0});
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.8, 5.2), paint);
+    base.position.y = 0.9;
+    
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.9, 2.5), paint);
+    cab.position.set(0, 1.7, -0.2);
+    
+    const grill = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.4, 0.1), new THREE.MeshLambertMaterial({color: 0x111}));
+    grill.position.set(0, 0.9, 2.6);
+    
+    const headLightGeo = new THREE.CircleGeometry(0.2, 16);
+    const headLightMat = new THREE.MeshBasicMaterial({color: 0xffffaa});
+    const fL = new THREE.Mesh(headLightGeo, headLightMat);
+    fL.position.set(0.8, 0.9, 2.61);
+    const fR = fL.clone(); fR.position.x = -0.8;
+    
+    const rL = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.2, 0.1), new THREE.MeshBasicMaterial({color: 0xff0000}));
+    rL.position.set(0.8, 0.9, -2.61);
+    const rR = rL.clone(); rR.position.x = -0.8;
+    
+    const wheelGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.5, 12);
+    const wheelMat = new THREE.MeshLambertMaterial({color: 0x111});
+    [[1.3,0.55,1.8],[-1.3,0.55,1.8],[1.3,0.55,-1.8],[-1.3,0.55,-1.8]].forEach(p => {
+        const w = new THREE.Mesh(wheelGeo, wheelMat);
+        w.rotation.z = Math.PI/2; w.position.set(p[0],p[1],p[2]);
+        car.add(w);
+    });
+
+    car.add(base, cab, grill, fL, fR, rL, rR);
+    car.position.set(0, 0, -10);
+    scene.add(car);
+}
+
+function createHeli() {
+    heli = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.5, 5), new THREE.MeshLambertMaterial({color: 0x222}));
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 6), new THREE.MeshLambertMaterial({color: 0x222}));
+    tail.position.set(0, 0.5, -5);
+    const rotor = new THREE.Mesh(new THREE.BoxGeometry(12, 0.1, 0.6), new THREE.MeshBasicMaterial({color: 0x111}));
+    rotor.position.y = 1.4;
+    heli.rotor = rotor;
+    heli.add(body, tail, rotor);
+    heli.position.set(0, 1.5, -25);
+    scene.add(heli);
+}
+
+function setupInput() {
+    const jBase = document.getElementById('joy-base');
+    const jStick = document.getElementById('joy-stick');
+    
+    window.addEventListener('touchstart', e => {
+        const t = e.touches[0];
+        if(t.clientX < window.innerWidth/2) {
+            joyId = t.identifier;
+            jBase.style.display = 'block';
+            jBase.style.left = (t.clientX - 60)+'px'; jBase.style.top = (t.clientY - 60)+'px';
+        }
+        
+        if (e.touches.length === 2) {
+            lastPinchDist = Math.hypot(
+                e.touches[0].clientX - e.touches[1].clientX,
+                e.touches[0].clientY - e.touches[1].clientY
+            );
+        }
+        
+        lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+    });
+
+    window.addEventListener('touchmove', e => {
+        e.preventDefault();
+        
+        if (e.touches.length === 2 && lastPinchDist !== null) {
+            const currentDist = Math.hypot(
+                e.touches[0].clientX - e.touches[1].clientX,
+                e.touches[0].clientY - e.touches[1].clientY
+            );
+            const delta = currentDist - lastPinchDist;
+            // ПРИБЛИЖЕНИЕ / ОТДАЛЕНИЕ
+            camDist = Math.max(5, Math.min(60, camDist - delta * 0.05));
+            lastPinchDist = currentDist;
+            return;
+        }
+
+        for(let t of e.touches) {
+            if(t.identifier === joyId) {
+                const rect = jBase.getBoundingClientRect();
+                const dx = t.clientX - (rect.left + 60), dy = t.clientY - (rect.top + 60);
+                const d = Math.min(50, Math.sqrt(dx*dx+dy*dy));
+                const a = Math.atan2(dy, dx);
+                moveInput.x = (Math.cos(a)*d)/50; moveInput.y = (Math.sin(a)*d)/50;
+                jStick.style.transform = `translate(${Math.cos(a)*d}px, ${Math.sin(a)*d}px)`;
+            } else if (e.touches.length === 1) {
+                camRot.y -= (t.clientX - lastX) * 0.008;
+                camRot.x = Math.max(0.1, Math.min(1.3, camRot.x + (t.clientY - lastY) * 0.008));
+            }
+        }
+        lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+    }, {passive: false});
+
+    window.addEventListener('touchend', (e) => { 
+        if (e.touches.length < 2) lastPinchDist = null;
+        if (![...e.touches].some(t => t.identifier === joyId)) {
+            joyId = null; 
+            jBase.style.display = 'none'; 
+            moveInput = {x:0,y:0}; 
+        }
+    });
+
+    document.getElementById('btn-up').ontouchstart = (e) => { e.preventDefault(); vSpeed = 0.5; };
+    document.getElementById('btn-up').ontouchend = (e) => { e.preventDefault(); vSpeed = 0; };
+    document.getElementById('btn-down').ontouchstart = (e) => { e.preventDefault(); vSpeed = -0.5; };
+    document.getElementById('btn-down').ontouchend = (e) => { e.preventDefault(); vSpeed = 0; };
+}
+
+document.getElementById('start-btn').onclick = () => {
+    const code = document.getElementById('promo-input').value.toUpperCase();
+    if(code === 'HELI') heliUnlocked = true;
+    document.getElementById('menu').style.display = 'none';
+    document.getElementById('ui').style.display = 'block';
+    init(); active = true; animate();
+};
+
+document.getElementById('action-btn').onclick = () => {
+    if(vehicle) {
+        vehicle = null; player.visible = true;
+        player.position.copy(inCar ? car.position : heli.position);
+        player.position.x += 4; player.position.y = 0;
+        document.getElementById('heli-controls').style.display = 'none';
+        inCar = false;
+    } else {
+        if(player.position.distanceTo(car.position) < 7) { vehicle = car; inCar = true; }
+        else if(heli && player.position.distanceTo(heli.position) < 10) { 
+            vehicle = heli; inCar = false;
+            document.getElementById('heli-controls').style.display = 'flex';
+        }
+        if(vehicle) player.visible = false;
+    }
+};
+
+function animate() {
+    if(!active) return;
+    requestAnimationFrame(animate);
+    const dt = clock.getDelta();
+    const target = vehicle || player;
+
+    if(Math.abs(moveInput.x) > 0.05 || Math.abs(moveInput.y) > 0.05) {
+        const speed = vehicle === heli ? 45 : (vehicle === car ? 30 : 17);
+        const f = new THREE.Vector3(0,0,-1).applyAxisAngle(new THREE.Vector3(0,1,0), camRot.y);
+        const r = new THREE.Vector3(1,0,0).applyAxisAngle(new THREE.Vector3(0,1,0), camRot.y);
+        const move = f.multiplyScalar(-moveInput.y).add(r.multiplyScalar(moveInput.x)).normalize();
+        
+        const nx = target.position.x + move.x * speed * dt;
+        const nz = target.position.z + move.z * speed * dt;
+
+        if(vehicle === heli) { target.position.x = nx; target.position.z = nz; }
+        else {
+            let hit = false;
+            const rad = vehicle === car ? 2.2 : 0.5;
+            colliders.forEach(c => { if(nx+rad>c.x1 && nx-rad<c.x2 && nz+rad>c.z1 && nz-rad<c.z2) hit = true; });
+            if(!hit) { target.position.x = nx; target.position.z = nz; }
+        }
+        target.rotation.y = Math.atan2(move.x, move.z);
+    }
+
+    if(vehicle === heli) {
+        target.position.y = Math.max(1.5, target.position.y + vSpeed);
+        heli.rotor.rotation.y += 0.5;
+    }
+
+    camera.position.set(
+        target.position.x + Math.sin(camRot.y) * camDist * Math.cos(camRot.x),
+        target.position.y + Math.sin(camRot.x) * camDist + 3,
+        target.position.z + Math.cos(camRot.y) * camDist * Math.cos(camRot.x)
+    );
+    camera.lookAt(target.position.x, target.position.y + 1, target.position.z);
+
+    zombies.forEach(z => {
+        const dist = z.mesh.position.distanceTo(target.position);
+        if(dist < 30) {
+            z.mesh.lookAt(target.position.x, 0, target.position.z);
+            z.mesh.translateZ(6 * dt);
+            const attackDist = vehicle ? (vehicle === car ? 3.5 : 4) : 2;
+            if(dist < attackDist) hp -= 25 * dt;
+        }
+    });
+
+    if(!vehicle) {
+        items.forEach(i => {
+            if(i.active && player.position.distanceTo(new THREE.Vector3(i.x, 0.6, i.z)) < 4) {
+                i.active = false; i.mesh.visible = false;
+                if(i.type === 'food') {
+                    energy = Math.min(100, energy + 45);
+                    showMsg("+45 Энергия");
+                } else {
+                    hp = Math.min(100, hp + 50);
+                    showMsg("+50 HP (Аптечка)");
+                }
+            }
+        });
+    }
+
+    const dC = player.position.distanceTo(car.position);
+    const dH = heli ? player.position.distanceTo(heli.position) : 999;
+    document.getElementById('action-btn').style.visibility = (vehicle || dC < 7 || dH < 10) ? 'visible' : 'hidden';
+    document.getElementById('action-btn').innerText = vehicle ? "ВЫЙТИ" : "СЕСТЬ";
+
+    energy -= dt * 1.5;
+    document.getElementById('hp-fill').style.width = hp + "%";
+    document.getElementById('en-fill').style.width = energy + "%";
+    if(hp <= 0 || energy <= 0) { alert("КОНЕЦ ИГРЫ"); location.reload(); }
+
+    renderer.render(scene, camera);
+}
+</script>
+</body>
+</html>
+
